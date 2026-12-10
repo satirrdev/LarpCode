@@ -185,7 +185,6 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --title "LarpCode CLI $version (Arch/Linux test build)" \
               --notes "$notes" \
-              --prerelease \
               --target "$SOURCE_REF"
           fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY"
