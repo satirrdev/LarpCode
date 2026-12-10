@@ -1,0 +1,191 @@
+name: fork-release
+
+# Fork-only test release: builds the Arch/Linux CLI from the
+# feat/arch-linux-cli branch (PR Tazmyan/LarpCode#22) and publishes ready to
+# download assets on this fork, so Arch users can test without building.
+# This workflow lives on the fork's main branch and is not part of the PR.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create on this fork"
+        required: true
+        default: "v1.0.2-arch.1"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_REF: feat/arch-linux-cli
+
+jobs:
+  build-linux-cli:
+    name: Standalone Linux CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REF }}
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build standalone Linux CLI
+        shell: bash
+        env:
+          LARPCODE_CLI_DISTRIBUTION: "1"
+          OPENCODE_CHANNEL: prod
+        run: |
+          export OPENCODE_VERSION="$(tr -d '[:space:]' < VERSION)"
+          echo "LARPCODE_VERSION=$OPENCODE_VERSION" >> "$GITHUB_ENV"
+          bun run packages/cli/script/build.ts --single --baseline --skip-install --outdir=dist-cli-linux
+
+      - name: Smoke test and stage asset
+        shell: bash
+        run: |
+          binary="packages/cli/dist-cli-linux/cli-linux-x64-baseline/bin/opencode"
+          test -x "$binary"
+          test "$("$binary" --version)" = "larpcode v$LARPCODE_VERSION"
+          "$binary" --help > /dev/null
+          mkdir -p dist-assets
+          cp "$binary" dist-assets/larpcode-linux-x64
+          chmod 755 dist-assets/larpcode-linux-x64
+          ls -lh dist-assets/
+
+      - name: Upload Linux CLI
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-cli
+          path: dist-assets/larpcode-linux-x64
+          if-no-files-found: error
+          retention-days: 7
+
+  build-arch-package:
+    name: Arch Linux package (makepkg)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed base-devel bun git
+
+      - name: Check out PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REF }}
+
+      - name: Build package with makepkg
+        shell: bash
+        run: |
+          useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --noconfirm"
+          ls -lh packaging/arch/*.pkg.tar.*
+
+      - name: Install package with pacman and smoke test
+        shell: bash
+        run: |
+          pacman -U --noconfirm packaging/arch/*.pkg.tar.*
+          version="$(tr -d '[:space:]' < VERSION)"
+          test "$(larpcode --version)" = "larpcode v$version"
+          larpcode --help > /dev/null
+
+      - name: Upload Arch package
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: packaging/arch/*.pkg.tar.*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish fork release
+    needs: [build-linux-cli, build-arch-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REF }}
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Assemble release assets
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p dist-release
+          cp dist-artifacts/larpcode-linux-x64 dist-release/
+          cp dist-artifacts/*.pkg.tar.* dist-release/
+          # Point the installer at this fork so the one-liner downloads the
+          # fork build instead of the upstream release feed.
+          sed "s|Tazmyan/LarpCode|${GITHUB_REPOSITORY}|g" script/install-cli.sh > dist-release/install-cli.sh
+          chmod 755 dist-release/larpcode-linux-x64 dist-release/install-cli.sh
+
+          sha="$(sha256sum dist-release/larpcode-linux-x64 | awk '{print $1}')"
+          cat > dist-release/cli.json <<EOF
+          {
+            "version": "$version",
+            "assets": {
+              "linux-x64": {
+                "url": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/larpcode-linux-x64",
+                "sha256": "$sha"
+              }
+            }
+          }
+          EOF
+
+          cd dist-release
+          sha256sum larpcode-linux-x64 install-cli.sh cli.json *.pkg.tar.* > SHA256SUMS
+          cat cli.json
+          cat SHA256SUMS
+          ls -lh
+
+      - name: Create or update GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          notes="Test build of the native Arch Linux / Linux CLI from branch \`feat/arch-linux-cli\` (upstream PR Tazmyan/LarpCode#22). Not an official upstream release.
+
+          Arch, ready to install (no building):
+          \`\`\`bash
+          curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install-cli.sh | sh
+          larpcode --version
+          \`\`\`
+
+          Or install the pacman package asset with \`sudo pacman -U ./larpcode-cli-*.pkg.tar.zst\`.
+
+          Note: \`larpcode upgrade\` still checks the upstream release feed, which has no Linux asset until the PR is merged and released upstream."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist-release/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist-release/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "LarpCode CLI $version (Arch/Linux test build)" \
+              --notes "$notes" \
+              --prerelease \
+              --target "$SOURCE_REF"
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY"
