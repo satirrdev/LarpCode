@@ -11,7 +11,7 @@ on:
       tag:
         description: "Release tag to create on this fork"
         required: true
-        default: "v1.0.2-arch.1"
+        default: "v1.0.2-arch.2"
         type: string
 
 permissions:
@@ -22,8 +22,22 @@ env:
 
 jobs:
   build-linux-cli:
-    name: Standalone Linux CLI
-    runs-on: ubuntu-latest
+    name: Standalone Linux CLI (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+            build_flags: --single --baseline
+            binary: packages/cli/dist-cli-linux/cli-linux-x64-baseline/bin/opencode
+            asset: larpcode-linux-x64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            build_flags: --single
+            binary: packages/cli/dist-cli-linux/cli-linux-arm64/bin/opencode
+            asset: larpcode-linux-arm64
     timeout-minutes: 60
     steps:
       - name: Check out PR branch
@@ -47,37 +61,67 @@ jobs:
         run: |
           export OPENCODE_VERSION="$(tr -d '[:space:]' < VERSION)"
           echo "LARPCODE_VERSION=$OPENCODE_VERSION" >> "$GITHUB_ENV"
-          bun run packages/cli/script/build.ts --single --baseline --skip-install --outdir=dist-cli-linux
+          bun run packages/cli/script/build.ts ${{ matrix.build_flags }} --skip-install --outdir=dist-cli-linux
 
       - name: Smoke test and stage asset
         shell: bash
         run: |
-          binary="packages/cli/dist-cli-linux/cli-linux-x64-baseline/bin/opencode"
+          binary="${{ matrix.binary }}"
           test -x "$binary"
+          file "$binary" || true
           test "$("$binary" --version)" = "larpcode v$LARPCODE_VERSION"
           "$binary" --help > /dev/null
           mkdir -p dist-assets
-          cp "$binary" dist-assets/larpcode-linux-x64
-          chmod 755 dist-assets/larpcode-linux-x64
+          cp "$binary" "dist-assets/${{ matrix.asset }}"
+          chmod 755 "dist-assets/${{ matrix.asset }}"
           ls -lh dist-assets/
 
       - name: Upload Linux CLI
         uses: actions/upload-artifact@v4
         with:
-          name: linux-cli
-          path: dist-assets/larpcode-linux-x64
+          name: linux-cli-${{ matrix.arch }}
+          path: dist-assets/${{ matrix.asset }}
           if-no-files-found: error
           retention-days: 7
 
   build-arch-package:
-    name: Arch Linux package (makepkg)
-    runs-on: ubuntu-latest
+    name: Arch Linux package (makepkg, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            image: archlinux:latest
+            makepkg_flags: ""
+          # Arch Linux ARM has no official container image; stephank's
+          # daily-built aarch64 image is the community standard for this.
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: stephank/archlinux:aarch64-devel
+            makepkg_flags: --nodeps
     container:
-      image: archlinux:latest
+      image: ${{ matrix.image }}
     steps:
       - name: Install build tools
-        run: pacman -Syu --noconfirm --needed base-devel bun git
+        shell: bash
+        run: |
+          sed -i 's/^#DisableSandboxFilesystem$/DisableSandboxFilesystem/' /etc/pacman.conf || true
+          pacman-key --init || true
+          pacman -Syu --noconfirm --needed base-devel git curl unzip
+          if pacman -Si bun > /dev/null 2>&1; then
+            pacman -S --noconfirm --needed bun
+          else
+            # Arch Linux ARM may not carry bun yet; use the official Bun
+            # release binary and build with makepkg --nodeps (matrix flags).
+            curl -fsSL -o /tmp/bun.zip https://github.com/oven-sh/bun/releases/latest/download/bun-linux-aarch64.zip
+            unzip -o /tmp/bun.zip -d /tmp/bun-dist > /dev/null
+            install -m755 /tmp/bun-dist/bun-linux-aarch64/bun /usr/local/bin/bun
+          fi
+          bun --version
+          uname -m
 
       - name: Check out PR branch
         uses: actions/checkout@v4
@@ -89,7 +133,7 @@ jobs:
         run: |
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
-          su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --noconfirm"
+          su builder -c "export PATH=/usr/local/bin:\$PATH; cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --noconfirm ${{ matrix.makepkg_flags }}"
           ls -lh packaging/arch/*.pkg.tar.*
 
       - name: Install package with pacman and smoke test
@@ -103,7 +147,7 @@ jobs:
       - name: Upload Arch package
         uses: actions/upload-artifact@v4
         with:
-          name: arch-package
+          name: arch-package-${{ matrix.arch }}
           path: packaging/arch/*.pkg.tar.*
           if-no-files-found: error
           retention-days: 7
@@ -134,28 +178,33 @@ jobs:
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
           mkdir -p dist-release
-          cp dist-artifacts/larpcode-linux-x64 dist-release/
+          cp dist-artifacts/larpcode-linux-x64 dist-artifacts/larpcode-linux-arm64 dist-release/
           cp dist-artifacts/*.pkg.tar.* dist-release/
           # Point the installer at this fork so the one-liner downloads the
           # fork build instead of the upstream release feed.
           sed "s|Tazmyan/LarpCode|${GITHUB_REPOSITORY}|g" script/install-cli.sh > dist-release/install-cli.sh
-          chmod 755 dist-release/larpcode-linux-x64 dist-release/install-cli.sh
+          chmod 755 dist-release/larpcode-linux-x64 dist-release/larpcode-linux-arm64 dist-release/install-cli.sh
 
-          sha="$(sha256sum dist-release/larpcode-linux-x64 | awk '{print $1}')"
+          sha_x64="$(sha256sum dist-release/larpcode-linux-x64 | awk '{print $1}')"
+          sha_arm64="$(sha256sum dist-release/larpcode-linux-arm64 | awk '{print $1}')"
           cat > dist-release/cli.json <<EOF
           {
             "version": "$version",
             "assets": {
               "linux-x64": {
                 "url": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/larpcode-linux-x64",
-                "sha256": "$sha"
+                "sha256": "$sha_x64"
+              },
+              "linux-arm64": {
+                "url": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/larpcode-linux-arm64",
+                "sha256": "$sha_arm64"
               }
             }
           }
           EOF
 
           cd dist-release
-          sha256sum larpcode-linux-x64 install-cli.sh cli.json *.pkg.tar.* > SHA256SUMS
+          sha256sum larpcode-linux-x64 larpcode-linux-arm64 install-cli.sh cli.json *.pkg.tar.* > SHA256SUMS
           cat cli.json
           cat SHA256SUMS
           ls -lh
@@ -175,7 +224,7 @@ jobs:
           larpcode --version
           \`\`\`
 
-          Or install the pacman package asset with \`sudo pacman -U ./larpcode-cli-*.pkg.tar.zst\`.
+          The installer picks x86_64 or aarch64 automatically. Or install the pacman package asset for your architecture (\`larpcode-cli-*-x86_64.pkg.tar.zst\` or \`larpcode-cli-*-aarch64.pkg.tar.zst\`) with \`sudo pacman -U ./larpcode-cli-*.pkg.tar.zst\`.
 
           Note: \`larpcode upgrade\` still checks the upstream release feed, which has no Linux asset until the PR is merged and released upstream."
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
