@@ -11,7 +11,7 @@ on:
       tag:
         description: "Release tag to create on this fork"
         required: true
-        default: "v1.0.2-arch.2"
+        default: "v1.0.2-arch.4"
         type: string
 
 permissions:
@@ -203,8 +203,36 @@ jobs:
           }
           EOF
 
+          # Standalone bundle tarballs: CLI plus bundled Tor and
+          # curl-impersonate under deps/, same layout as the pacman package
+          # and the Windows install. WARP cannot bundle (system daemon).
+          make_bundle() {
+            arch="$1" tor_arch="$2" curl_arch="$3" tor_sha="$4" curl_sha="$5"
+            stage="bundle-$arch/larpcode-$arch"
+            mkdir -p "$stage/deps/tor" "$stage/deps/impersonate" "deps-$arch"
+            cp "dist-release/larpcode-linux-$arch" "$stage/larpcode"
+            chmod 755 "$stage/larpcode"
+            curl -fsSL -o "deps-$arch/tor.tar.gz" "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.3/tor-expert-bundle-linux-$tor_arch-16.0.3.tar.gz"
+            curl -fsSL -o "deps-$arch/curl.tar.gz" "https://github.com/lexiforest/curl-impersonate/releases/download/v2.3.2/curl-impersonate-v2.3.2.$curl_arch-linux-gnu.tar.gz"
+            echo "$tor_sha  deps-$arch/tor.tar.gz" | sha256sum -c -
+            echo "$curl_sha  deps-$arch/curl.tar.gz" | sha256sum -c -
+            tar -xzf "deps-$arch/tor.tar.gz" -C "deps-$arch" tor data docs
+            cp "deps-$arch/tor/tor" "$stage/deps/tor/tor"
+            cp deps-$arch/tor/lib*.so* "$stage/deps/tor/"
+            cp "deps-$arch/data/geoip" "deps-$arch/data/geoip6" "$stage/deps/tor/"
+            tar -xzf "deps-$arch/curl.tar.gz" -C "deps-$arch" curl-impersonate LICENSE
+            cp "deps-$arch/curl-impersonate" "$stage/deps/impersonate/curl-impersonate"
+            mkdir -p "$stage/licenses/tor" "$stage/licenses/curl-impersonate"
+            cp deps-$arch/docs/*.txt "$stage/licenses/tor/"
+            cp "deps-$arch/LICENSE" "$stage/licenses/curl-impersonate/"
+            chmod 755 "$stage/deps/tor/tor" "$stage/deps/impersonate/curl-impersonate"
+            tar -czf "dist-release/larpcode-linux-$arch-bundle.tar.gz" -C "bundle-$arch" "larpcode-$arch"
+          }
+          make_bundle x64 x86_64 x86_64 a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7 bc9bd2522fe1850dd54c0fff189c8dd606df3f222ab2a905f2dd255123c3f495
+          make_bundle arm64 aarch64 aarch64 4252a9635fa7c9ab65bb26568364f76adaf0b7f23a1e60448c2d855afdd3f57b 35a351db883f5ce82945bd8280c727b08e27aa48594d4eb9e091d8c80e936d52
+
           cd dist-release
-          sha256sum larpcode-linux-x64 larpcode-linux-arm64 install-cli.sh cli.json *.pkg.tar.* > SHA256SUMS
+          sha256sum larpcode-linux-x64 larpcode-linux-arm64 larpcode-linux-x64-bundle.tar.gz larpcode-linux-arm64-bundle.tar.gz install-cli.sh cli.json *.pkg.tar.* > SHA256SUMS
           cat cli.json
           cat SHA256SUMS
           ls -lh
@@ -224,7 +252,7 @@ jobs:
           larpcode --version
           \`\`\`
 
-          The installer picks x86_64 or aarch64 automatically. Or install the pacman package asset for your architecture (\`larpcode-cli-*-x86_64.pkg.tar.zst\` or \`larpcode-cli-*-aarch64.pkg.tar.*\`) with \`sudo pacman -U ./larpcode-cli-*.pkg.tar.zst\`.
+          The installer picks x86_64 or aarch64 automatically. The pacman packages and the \`*-bundle.tar.gz\` tarballs also bundle Tor and curl-impersonate, so no separate dependency install is needed (Cloudflare WARP stays external, it is a system daemon). Pacman: \`sudo pacman -U ./larpcode-cli-*.pkg.tar.zst\`. Bundle tarball: extract anywhere and run \`./larpcode-<arch>/larpcode\`.
 
           Note: \`larpcode upgrade\` still checks the upstream release feed, which has no Linux asset until the PR is merged and released upstream."
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
