@@ -133,7 +133,7 @@ jobs:
         run: |
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
-          su builder -c "export PATH=/usr/local/bin:\$PATH; cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --noconfirm ${{ matrix.makepkg_flags }}"
+          su builder -c "export PATH=/usr/local/bin:\$PATH; cd '$GITHUB_WORKSPACE/packaging/arch' && PKGEXT=.pkg.tar.zst makepkg --noconfirm ${{ matrix.makepkg_flags }}"
           ls -lh packaging/arch/*.pkg.tar.*
 
       - name: Install package with pacman and smoke test
@@ -224,7 +224,7 @@ jobs:
           larpcode --version
           \`\`\`
 
-          The installer picks x86_64 or aarch64 automatically. Or install the pacman package asset for your architecture (\`larpcode-cli-*-x86_64.pkg.tar.zst\` or \`larpcode-cli-*-aarch64.pkg.tar.zst\`) with \`sudo pacman -U ./larpcode-cli-*.pkg.tar.zst\`.
+          The installer picks x86_64 or aarch64 automatically. Or install the pacman package asset for your architecture (\`larpcode-cli-*-x86_64.pkg.tar.zst\` or \`larpcode-cli-*-aarch64.pkg.tar.*\`) with \`sudo pacman -U ./larpcode-cli-*.pkg.tar.zst\`.
 
           Note: \`larpcode upgrade\` still checks the upstream release feed, which has no Linux asset until the PR is merged and released upstream."
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
