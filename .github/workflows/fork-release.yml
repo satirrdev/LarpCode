@@ -1,7 +1,7 @@
 name: fork-release
 
 # Fork-only test release: builds the Arch/Linux CLI from the
-# feat/arch-linux-cli branch (PR Tazmyan/LarpCode#22) and publishes ready to
+# test/pr38-pr39 branch (upstream PRs #38 + #39) and publishes ready to
 # download assets on this fork, so Arch users can test without building.
 # This workflow lives on the fork's main branch and is not part of the PR.
 
@@ -11,14 +11,14 @@ on:
       tag:
         description: "Release tag to create on this fork"
         required: true
-        default: "v1.0.2-arch.4"
+        default: "v1.0.2-arch.5"
         type: string
 
 permissions:
   contents: read
 
 env:
-  SOURCE_REF: feat/arch-linux-cli
+  SOURCE_REF: test/pr38-pr39
 
 jobs:
   build-linux-cli:
@@ -244,7 +244,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
-          notes="Test build of the native Arch Linux / Linux CLI from branch \`feat/arch-linux-cli\` (upstream PR Tazmyan/LarpCode#22). Not an official upstream release.
+          notes="Test build of the Arch Linux / Linux CLI from branch \`test/pr38-pr39\`: upstream main plus PR #38 (400/413/prompt-too-long fallback fix) and PR #39 (TUI reset rotates egress, Auto JB injection logging). Not an official upstream release.
 
           Arch, ready to install (no building):
           \`\`\`bash
